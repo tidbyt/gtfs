@@ -55,7 +55,7 @@ jobs:
           test "$(docker run --rm alpine uname -m)" = "$(uname -m)"
           printf 'FROM alpine\nRUN apk add --no-cache curl\nRUN curl -sI https://github.com | head -1\n' > "$RUNNER_TEMP/Dockerfile"
           docker build -t smoke "$RUNNER_TEMP"
-          docker run --rm smoke curl --version | head -1
+          docker run --rm smoke curl --version
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
