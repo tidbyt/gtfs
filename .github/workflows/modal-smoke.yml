@@ -1,0 +1,138 @@
+name: Modal runner smoke
+
+on:
+  push:
+    branches: ["devin/*-modal-smoke"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  full:
+    name: full ${{ matrix.label }}
+    runs-on: ${{ matrix.label }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        label:
+          - modal
+          - modal-ubuntu-latest
+          - modal-ubuntu-26.04
+          - modal-ubuntu-24.04
+          - modal-ubuntu-22.04
+          - modal-ubuntu-26.04-arm
+          - modal-ubuntu-24.04-arm
+          - modal-ubuntu-22.04-arm
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Runner details
+        run: |
+          set -x
+          uname -m; uname -r; grep PRETTY /etc/os-release
+          nproc; free -g; lscpu | grep -E 'Model name|^CPU\(s\)'
+          hostname; whoami; sudo -n true && echo sudo_ok
+          systemctl is-system-running || true
+          ls -l /dev/kvm || true
+          df -h / "$RUNNER_TEMP"
+      - name: Service container
+        run: |
+          exec 3<>/dev/tcp/127.0.0.1/6379
+          printf 'PING\r\n' >&3
+          read -r -t 5 reply <&3
+          echo "redis reply: $reply"
+          [[ $reply == +PONG* ]]
+      - name: Docker run and build
+        run: |
+          set -euxo pipefail
+          test "$(docker run --rm alpine uname -m)" = "$(uname -m)"
+          printf 'FROM alpine\nRUN apk add --no-cache curl\nRUN curl -sI https://github.com | head -1\n' > "$RUNNER_TEMP/Dockerfile"
+          docker build -t smoke "$RUNNER_TEMP"
+          docker run --rm smoke curl --version | head -1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+      - name: Toolchains
+        run: |
+          set -x
+          node -p process.arch; python -c 'import platform; print(platform.machine())'; go version
+          gcc --version | head -1; java -version 2>&1 | head -1; docker compose version; gh --version | head -1
+          bazel --version || true; cmake --version | head -1; aws --version || true
+      - name: Generate cache payload
+        run: |
+          mkdir -p "$RUNNER_TEMP/smoke-cache"
+          cd "$RUNNER_TEMP/smoke-cache"
+          dd if=/dev/urandom of=payload.bin bs=1M count=256 iflag=fullblock status=none
+          sha256sum payload.bin > payload.sha256
+      - uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/smoke-cache
+          key: smoke-${{ matrix.label }}-${{ github.run_id }}
+
+  restore:
+    name: restore ${{ matrix.label }}
+    needs: full
+    runs-on: ${{ matrix.label }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        label:
+          - modal-ubuntu-24.04
+          - modal-ubuntu-24.04-arm
+          - modal-ubuntu-slim
+    steps:
+      - id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/smoke-cache
+          key: smoke-${{ matrix.label == 'modal-ubuntu-slim' && 'modal-ubuntu-24.04' || matrix.label }}-${{ github.run_id }}
+      - name: Verify checksum
+        run: |
+          test "${{ steps.cache.outputs.cache-hit }}" = true
+          cd "$RUNNER_TEMP/smoke-cache" && sha256sum -c payload.sha256
+
+  slim:
+    runs-on: modal-ubuntu-slim
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Runner details
+        run: |
+          set -x
+          uname -m; grep PRETTY /etc/os-release; nproc; free -g
+          whoami; sudo -n true && echo sudo_ok
+          node --version; python3 --version; git --version; gh --version | head -1
+          docker info >/dev/null 2>&1 && echo "docker daemon present" || echo "no docker daemon (expected, matches ubuntu-slim)"
+
+  gpu:
+    name: gpu ${{ matrix.label }}
+    runs-on: ${{ matrix.label }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        label: [modal-t4, modal-l4]
+    steps:
+      - uses: actions/checkout@v4
+      - name: GPU
+        run: |
+          set -x
+          nvidia-smi
+          nproc; free -g
+          docker run --rm alpine uname -m
