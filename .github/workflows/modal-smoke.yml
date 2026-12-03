@@ -17,7 +17,6 @@ jobs:
       fail-fast: false
       matrix:
         label:
-          - modal
           - modal-ubuntu-latest
           - modal-ubuntu-26.04
           - modal-ubuntu-24.04
